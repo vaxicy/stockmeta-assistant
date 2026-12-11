@@ -41,7 +41,6 @@
           <img id="sm-preview" class="sm-preview" alt="" />
         </div>
         <button class="sm-btn sm-primary" id="sm-generate" data-i18n="generate"></button>
-        <button class="sm-btn is-hidden" id="sm-check-all" data-i18n="checkAll"></button>
         <button class="sm-btn sm-danger is-hidden" id="sm-delete" data-i18n="deleteRedDots"></button>
         <div class="sm-confirm is-hidden" id="sm-delete-confirm">
           <div class="sm-confirm-text" id="sm-delete-confirm-text"></div>
@@ -96,7 +95,6 @@
   // ---------------------------------------------------------------- events
   function bindEvents() {
     panel.querySelector('#sm-generate').addEventListener('click', onGenerate);
-    panel.querySelector('#sm-check-all').addEventListener('click', onCheckAll);
     panel.querySelector('#sm-delete').addEventListener('click', onDeleteClick);
     panel.querySelector('#sm-delete-yes').addEventListener('click', onDeleteConfirmYes);
     panel.querySelector('#sm-delete-no').addEventListener('click', hideDeleteConfirm);
@@ -996,11 +994,7 @@
   function renderBatchUi(info) {
     if (!panel) return;
     const btn = panel.querySelector('#sm-generate');
-    const checkAll = panel.querySelector('#sm-check-all');
     if (!btn) return;
-    const showCheckAll = (show) => {
-      if (checkAll) checkAll.classList.toggle('is-hidden', !show);
-    };
     // A delete run owns the panel: the generate button is only "busy" then, never
     // a stop control (that would be an easy way to delete the wrong thing).
     if (Delete && Delete.isRunning()) {
@@ -1008,7 +1002,6 @@
       btn.classList.remove('sm-danger');
       btn.textContent = t('generate');
       panel.classList.add('sm-busy');
-      showCheckAll(false);
       return;
     }
     const isRunning =
@@ -1018,7 +1011,6 @@
       btn.disabled = false;
       btn.classList.add('sm-danger');
       btn.textContent = t('batchStop');
-      showCheckAll(false);
       return;
     }
     // Idle: the button keeps its primary blue look in every batch state.
@@ -1026,21 +1018,13 @@
     if (!Batch || !batchCfg.batchProcess) {
       btn.disabled = false;
       btn.textContent = t('generate');
-      showCheckAll(false);
       return;
     }
     const n = Batch.countPending();
-    if (n > 0) {
-      btn.disabled = false;
-      btn.textContent = tf('generateBatch', { n });
-      showCheckAll(false);
-      return;
-    }
-    // No red pending tiles: the primary button regenerates the CURRENT asset.
-    // The old "verify all" safety net stays available as a separate button.
     btn.disabled = false;
-    btn.textContent = t('generateCurrent');
-    showCheckAll(Batch.countTiles() > 0);
+    // Pending count is always visible so the user knows exactly what the click
+    // will do. Zero pending means "regenerate the current asset", not "nothing".
+    btn.textContent = n > 0 ? tf('generateBatch', { n }) : t('generateCurrent');
   }
 
   // With batch mode on, the main button is a batch trigger only while there are
@@ -1052,7 +1036,7 @@
     return Batch.countPending() > 0;
   }
 
-  async function startBatch(requestedMode) {
+  async function startBatch() {
     if (!Batch) return;
     // The button doubles as the stop control while a run is in flight.
     if (Batch.isRunning()) {
@@ -1064,8 +1048,9 @@
       return;
     }
     Batch.refresh();
-    const mode =
-      requestedMode === 'verify' || Batch.countPending() === 0 ? 'verify' : 'dots';
+    // The main button only reaches here with pending tiles; keep the verify
+    // branch internally as a safety net for stale/unreadable status markers.
+    const mode = Batch.countPending() > 0 ? 'dots' : 'verify';
     if (mode === 'verify' && Batch.countTiles() === 0) {
       Batch.diagnose(true);
       toast('batchNoGrid');
@@ -1080,11 +1065,7 @@
   }
 
   async function onBatchClick() {
-    await startBatch('auto');
-  }
-
-  async function onCheckAll() {
-    await startBatch('verify');
+    await startBatch();
   }
 
   // Called by the batch engine whenever it starts or finishes a run.
