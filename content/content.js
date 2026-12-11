@@ -41,6 +41,7 @@
           <img id="sm-preview" class="sm-preview" alt="" />
         </div>
         <button class="sm-btn sm-primary" id="sm-generate" data-i18n="generate"></button>
+        <button class="sm-btn is-hidden" id="sm-check-all" data-i18n="checkAll"></button>
         <button class="sm-btn sm-danger is-hidden" id="sm-delete" data-i18n="deleteRedDots"></button>
         <div class="sm-confirm is-hidden" id="sm-delete-confirm">
           <div class="sm-confirm-text" id="sm-delete-confirm-text"></div>
@@ -95,6 +96,7 @@
   // ---------------------------------------------------------------- events
   function bindEvents() {
     panel.querySelector('#sm-generate').addEventListener('click', onGenerate);
+    panel.querySelector('#sm-check-all').addEventListener('click', onCheckAll);
     panel.querySelector('#sm-delete').addEventListener('click', onDeleteClick);
     panel.querySelector('#sm-delete-yes').addEventListener('click', onDeleteConfirmYes);
     panel.querySelector('#sm-delete-no').addEventListener('click', hideDeleteConfirm);
@@ -962,6 +964,7 @@
               provider === 'local' ||
               /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl),
           };
+          if (Batch) Batch.refresh();
           renderBatchUi();
           renderDeleteUi();
         });
@@ -993,7 +996,11 @@
   function renderBatchUi(info) {
     if (!panel) return;
     const btn = panel.querySelector('#sm-generate');
+    const checkAll = panel.querySelector('#sm-check-all');
     if (!btn) return;
+    const showCheckAll = (show) => {
+      if (checkAll) checkAll.classList.toggle('is-hidden', !show);
+    };
     // A delete run owns the panel: the generate button is only "busy" then, never
     // a stop control (that would be an easy way to delete the wrong thing).
     if (Delete && Delete.isRunning()) {
@@ -1001,6 +1008,7 @@
       btn.classList.remove('sm-danger');
       btn.textContent = t('generate');
       panel.classList.add('sm-busy');
+      showCheckAll(false);
       return;
     }
     const isRunning =
@@ -1010,6 +1018,7 @@
       btn.disabled = false;
       btn.classList.add('sm-danger');
       btn.textContent = t('batchStop');
+      showCheckAll(false);
       return;
     }
     // Idle: the button keeps its primary blue look in every batch state.
@@ -1017,38 +1026,33 @@
     if (!Batch || !batchCfg.batchProcess) {
       btn.disabled = false;
       btn.textContent = t('generate');
+      showCheckAll(false);
       return;
     }
     const n = Batch.countPending();
     if (n > 0) {
       btn.disabled = false;
       btn.textContent = tf('generateBatch', { n });
+      showCheckAll(false);
       return;
     }
-    // Nothing pending: say so plainly instead of surfacing the per-tile fallback
-    // as its own label ("verify N" confused everyone — the number was the grid
-    // total, not the workload). Clicking still runs the same per-tile check when
-    // the markers could not be read, so that safety net is unchanged — it just no
-    // longer needs a label of its own.
-    const all = Batch.countTiles();
-    if (all > 0) {
-      btn.disabled = false;
-      btn.textContent = tf('generateBatch', { n: 0 });
-      return;
-    }
+    // No red pending tiles: the primary button regenerates the CURRENT asset.
+    // The old "verify all" safety net stays available as a separate button.
     btn.disabled = false;
-    btn.textContent = t('generate');
+    btn.textContent = t('generateCurrent');
+    showCheckAll(Batch.countTiles() > 0);
   }
 
-  // With batch mode on, "Generate Title & Keywords" drives the whole run — the
-  // panel no longer has a second button for it.
+  // With batch mode on, the main button is a batch trigger only while there are
+  // red pending tiles. At zero pending it becomes a normal per-asset regenerate.
   function shouldRunBatch() {
     if (!Batch || !batchCfg.batchProcess) return false;
     if (Batch.isRunning()) return true;
-    return Batch.countTiles() > 0;
+    Batch.refresh();
+    return Batch.countPending() > 0;
   }
 
-  async function onBatchClick() {
+  async function startBatch(requestedMode) {
     if (!Batch) return;
     // The button doubles as the stop control while a run is in flight.
     if (Batch.isRunning()) {
@@ -1059,12 +1063,9 @@
       toast('batchNeedSetting');
       return;
     }
-    // Red dot readable -> fast path. Zero pending -> double-check the grid per
-    // tile against its own title / keywords: slower, but independent of Adobe's
-    // status markup. Batch.start() still drops every tile that is already complete
-    // (it reports "nothing pending"), so a genuinely finished grid costs nothing —
-    // which is why this fallback needs no button label of its own.
-    const mode = Batch.countPending() > 0 ? 'dots' : 'verify';
+    Batch.refresh();
+    const mode =
+      requestedMode === 'verify' || Batch.countPending() === 0 ? 'verify' : 'dots';
     if (mode === 'verify' && Batch.countTiles() === 0) {
       Batch.diagnose(true);
       toast('batchNoGrid');
@@ -1078,9 +1079,20 @@
     await Batch.start({ intervalMs, mode });
   }
 
+  async function onBatchClick() {
+    await startBatch('auto');
+  }
+
+  async function onCheckAll() {
+    await startBatch('verify');
+  }
+
   // Called by the batch engine whenever it starts or finishes a run.
   function onBatchStateChange(summary, isRunning) {
     if (!isRunning) batchPhase = null;
+    // The grid just changed; drop the pending-count cache so the main button
+    // switches back to "regenerate current" immediately.
+    if (!isRunning && Batch) Batch.refresh();
     renderBatchUi({ running: isRunning });
     renderDeleteUi();
     if (!summary) return;

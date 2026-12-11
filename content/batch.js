@@ -998,6 +998,12 @@
     clearStaleRun,
     countPending,
     countTiles,
+    // Force the next countPending()/countTiles() to rescan the grid. Needed
+    // after a batch finishes so the main button switches back to "regenerate
+    // current" immediately instead of waiting out the 2.5s scan cache.
+    refresh() {
+      scanCache = { at: 0, pending: null, tiles: 0 };
+    },
     isRunning: () => running,
     lastSummary: () => lastSummary,
     // Debug helpers, also used by the panel's pending counter.
