@@ -125,9 +125,18 @@
     return canvas;
   }
 
-  // Public: convert the current asset image to a Base64 JPEG data URL.
-  async function getCurrentImageBase64() {
-    const img = findCurrentImage();
+  // Strictly the image inside the selected grid tile / selected asset container.
+  // Unlike findCurrentImage(), this never falls back to "the first large image
+  // on the page" — that fallback is what made a single regenerate有时闪到第一张.
+  // Batch code keeps using findCurrentImage()/currentImageSrc() unchanged.
+  function findSelectedImage() {
+    const container = pickSelectedContainer();
+    if (!container) return null;
+    return findImageIn(container);
+  }
+
+  // Convert one already-resolved image element to a resized JPEG data URL.
+  async function imageToBase64(img) {
     if (!img) throw new Error('NO_IMAGE');
     let im;
     try {
@@ -139,17 +148,31 @@
         try {
           const blob = await (await fetch(url)).blob();
           const dataUrl = await blobToDataURL(blob);
-          const im2 = await loadDataUrlToImage(dataUrl);
-          im = im2;
-        } catch (e2) {
+          im = await loadDataUrlToImage(dataUrl);
+        } catch (_) {
           throw new Error('READ_FAILED');
         }
       } else {
         throw new Error('READ_FAILED');
       }
     }
-    const canvas = resizeCanvas(im);
-    return canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+    return resizeCanvas(im).toDataURL('image/jpeg', JPEG_QUALITY);
+  }
+
+  // Public: convert the current asset image to a Base64 JPEG data URL.
+  async function getCurrentImageBase64() {
+    return imageToBase64(findCurrentImage());
+  }
+
+  // Snapshot for the SINGLE-asset path: source URL + base64 captured together.
+  // Callers use this once at click time so Adobe repaints cannot swap the image
+  // mid-generation or make the preview flash to another asset.
+  async function getCurrentImageSnapshot() {
+    const img = findSelectedImage();
+    if (!img) throw new Error('NO_IMAGE');
+    const src = usableUrl(img);
+    const base64 = await imageToBase64(img);
+    return { src, base64 };
   }
 
   function blobToDataURL(blob) {
@@ -179,5 +202,13 @@
     return img.currentSrc || img.src || img.getAttribute('data-src') || '';
   }
 
-  window.StockMetaImage = { findCurrentImage, getCurrentImageBase64, currentImageSrc, MAX_EDGE, JPEG_QUALITY };
+  window.StockMetaImage = {
+    findCurrentImage,
+    findSelectedImage,
+    getCurrentImageBase64,
+    getCurrentImageSnapshot,
+    currentImageSrc,
+    MAX_EDGE,
+    JPEG_QUALITY,
+  };
 })();

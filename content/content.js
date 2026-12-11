@@ -13,6 +13,8 @@
 
   const INJECTED_FLAG = 'data-stockmeta-injected';
   let panel = null;
+  let singleBusy = false;
+  let selectionObserver = null;
   let state = { title: '', keywords: [], category: '', fileType: '', targetKeywordMinimum: 0, lastImageSrc: null, lastAssetId: null, collapsed: false, lastStatus: { key: 'statusIdle', isError: false } };
 
   // ---------------------------------------------------------------- inject
@@ -274,7 +276,10 @@
   }
 
   function updatePreview() {
-    const img = Img.findCurrentImage();
+    // Prefer the image inside the selected grid tile. findCurrentImage() keeps
+    // its old behaviour (and its last-resort fallback) for the batch engine;
+    // the panel preview must not jump to the first grid image on repaint.
+    const img = (Img.findSelectedImage && Img.findSelectedImage()) || Img.findCurrentImage();
     const preview = panel.querySelector('#sm-preview');
     if (!img) {
       preview.removeAttribute('src');
@@ -395,7 +400,10 @@
   async function generateForCurrentAsset(onPhase, opts) {
     if (opts && opts.keywordsOnly) return generateKeywordsForCurrentAsset(onPhase);
     if (onPhase) onPhase('reading');
-    const imageBase64 = await Img.getCurrentImageBase64();
+    // A single-asset click passes a snapshot captured BEFORE Adobe repaints;
+    // batch paths still pass no imageBase64 and keep reading the current asset.
+    const imageBase64 =
+      opts && opts.imageBase64 ? opts.imageBase64 : await Img.getCurrentImageBase64();
     if (onPhase) onPhase('generating');
       const resp = await sendGenerate(imageBase64, opts);
     console.log('[StockMeta] generate response:', resp);
@@ -444,7 +452,20 @@
     }
     const genBtn = panel.querySelector('#sm-generate');
     genBtn.disabled = true;
+    // Freeze the preview BEFORE reading the image. Adobe repaints the grid while
+    // a request is in flight; without this the panel can flash to the first tile
+    // or even caption the wrong image. The batch path returns above and never
+    // touches this lock.
+    pauseSelectionObserver();
     try {
+      const snapshot = await Img.getCurrentImageSnapshot();
+      const preview = panel.querySelector('#sm-preview');
+      if (preview && snapshot.src) {
+        preview.src = snapshot.src;
+        preview.alt = t('previewAlt');
+      }
+      state.lastImageSrc = snapshot.src;
+      state.lastAssetId = assetIdentity(snapshot.src);
       const res = await generateForCurrentAsset(
         (phase) => {
           if (phase === 'reading') setStatus('statusReading');
@@ -454,7 +475,7 @@
         // Single generation uses the same lean local prompt as the batch:
         // no visualSummary, 320-token budget, title refined separately.
         // Cloud ignores fastBatch, so its behaviour is unchanged.
-        { fastBatch: true }
+        { fastBatch: true, imageBase64: snapshot.base64 }
       );
       if (!res.ok) {
         setError(res.error);
@@ -474,6 +495,7 @@
       setError(code, err);
     } finally {
       genBtn.disabled = false;
+      resumeSelectionObserver();
     }
   }
 
@@ -923,15 +945,41 @@
 
   // ---------------------------------------------------------------- observe
   function observeSelection() {
-    const observer = new MutationObserver(() => {
+    selectionObserver = new MutationObserver(() => {
+      // A single-asset generation owns the preview: Adobe repaints images while
+      // the model runs, and following those mutations made the preview flash to
+      // the first grid tile. Batch keeps its own guard inside updatePreview().
+      if (singleBusy) return;
       updatePreview();
     });
-    observer.observe(document.body, {
+    selectionObserver.observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
       attributeFilter: ['aria-selected', 'data-selected', 'class', 'src', 'currentSrc'],
     });
+  }
+
+  function pauseSelectionObserver() {
+    singleBusy = true;
+    if (selectionObserver) {
+      // Disconnecting also drops queued records, so no stale repaint fires when
+      // the observer resumes after generation.
+      selectionObserver.disconnect();
+    }
+  }
+
+  function resumeSelectionObserver() {
+    if (selectionObserver) {
+      selectionObserver.takeRecords();
+      selectionObserver.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['aria-selected', 'data-selected', 'class', 'src', 'currentSrc'],
+      });
+    }
+    singleBusy = false;
   }
 
   // ---------------------------------------------------------------- batch
